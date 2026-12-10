@@ -81,6 +81,23 @@ const q = document.getElementById('q');
 const send = document.getElementById('send');
 const threadTag = document.getElementById('threadTag');
 
+// 后端地址候选：页面从 8003 打开时同源相对路径优先；本地文件/预览面板时试各回环地址
+const API_BASES = (location.port === '8003')
+  ? ['', 'http://127.0.0.1:8003']
+  : ['http://127.0.0.1:8003', 'http://localhost:8003', ''];
+// 依次尝试候选地址；请求体是字符串，重试安全
+async function apiFetch(path, options) {
+  let lastErr = null;
+  for (const base of API_BASES) {
+    try {
+      const res = await fetch(base + path, options);
+      if (res.ok) return res;
+      lastErr = new Error('HTTP ' + res.status);
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error('无法连接后端');
+}
+
 // ===== 会话列表：存在浏览器 localStorage，刷新页面也不丢 =====
 const SESSIONS_KEY = 'dental_sessions';
 let sessions = [];
@@ -140,47 +157,59 @@ async function ask() {
   addMsg('user', question);
   const bot = addMsg('bot', '正在检索并思考…');
 
-  const res = await fetch('/api/chat/stream', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message: question, thread_id: threadId })
-  });
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buf = '', answer = '', meta = null;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    const parts = buf.split('\n\n');
-    buf = parts.pop();
-    for (const part of parts) {
-      const ev = part.match(/event: (.+)/)?.[1];
-      const raw = part.match(/data: (.+)/)?.[1];
-      if (!ev || !raw) continue;
-      const data = JSON.parse(raw);
-      if (ev === 'delta') {
-        answer += data.content;
-        bot.querySelector('.bubble').textContent = answer;
-        scrollBottom();
+  // 防御：请求失败/超时也要恢复界面，避免永远卡在"正在检索并思考…"
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 60000);
+  try {
+    const res = await apiFetch('/api/chat/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: question, thread_id: threadId }),
+      signal: controller.signal
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '', answer = '', meta = null;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const parts = buf.split('\n\n');
+      buf = parts.pop();
+      for (const part of parts) {
+        const ev = part.match(/event: (.+)/)?.[1];
+        const raw = part.match(/data: (.+)/)?.[1];
+        if (!ev || !raw) continue;
+        const data = JSON.parse(raw);
+        if (ev === 'delta') {
+          answer += data.content;
+          bot.querySelector('.bubble').textContent = answer;
+          scrollBottom();
+        }
+        if (ev === 'meta') meta = data;
       }
-      if (ev === 'meta') meta = data;
     }
-  }
-  if (!answer) bot.querySelector('.bubble').textContent = '（本轮未生成内容）';
+    if (!answer) bot.querySelector('.bubble').textContent = '（本轮未生成内容）';
 
-  if (meta) {
-    if (meta.sources && meta.sources.length) {
-      const box = document.createElement('div');
-      box.className = 'sources';
-      box.innerHTML = '<div style="margin-bottom:4px">参考资料：</div>' +
-        meta.sources.map(s => `<div><span class="tag">[${s.index}]</span>${s.source} · ${s.section}（相似度 ${s.score}）</div>`).join('');
-      bot.appendChild(box);
+    if (meta) {
+      if (meta.sources && meta.sources.length) {
+        const box = document.createElement('div');
+        box.className = 'sources';
+        box.innerHTML = '<div style="margin-bottom:4px">参考资料：</div>' +
+          meta.sources.map(s => `<div><span class="tag">[${s.index}]</span>${s.source} · ${s.section}（相似度 ${s.score}）</div>`).join('');
+        bot.appendChild(box);
+      }
     }
+    scrollBottom();
+  } catch (err) {
+    const msg = err.name === 'AbortError' ? '请求超时' : (err.message || '未知错误');
+    bot.querySelector('.bubble').textContent = '连接后端失败：' + msg + '。请确认 8003 服务已启动，再刷新页面重试（Ctrl+F5）。';
+  } finally {
+    clearTimeout(timer);
+    send.disabled = false;
+    q.focus();
   }
-  scrollBottom();
-  send.disabled = false;
-  q.focus();
 }
 
 document.getElementById('newChat').onclick = async () => {
@@ -207,13 +236,17 @@ async function switchSession(id) {
   historyModal.classList.remove('show');
 
   // 从后端拉取这段会话的历史消息，渲染到聊天区
-  const res = await fetch('/api/chat/history?thread_id=' + encodeURIComponent(id));
-  const data = await res.json();
-  chat.innerHTML = '';
-  if (!data.messages.length) {
-    welcome();
-  } else {
-    data.messages.forEach(m => addMsg(m.role === 'human' ? 'user' : 'bot', m.content));
+  // 先放一条初始问候语，再叠加后端存的历史消息（后端不存这条欢迎语）
+  welcome();
+  try {
+    const res = await apiFetch('/api/chat/history?thread_id=' + encodeURIComponent(id));
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    if (data.messages.length) {
+      data.messages.forEach(m => addMsg(m.role === 'human' ? 'user' : 'bot', m.content));
+    }
+  } catch (err) {
+    addMsg('bot', '（历史记录加载失败：' + err.message + '）');
   }
   scrollBottom();
   q.focus();
@@ -247,15 +280,13 @@ q.onkeydown = e => { if (e.key === 'Enter') ask(); };
 (function init() {
   const cur = currentSession();
   threadTag.textContent = '会话 · ' + (cur ? cur.name : '默认会话');
-  fetch('/api/chat/history?thread_id=' + encodeURIComponent(threadId))
+  apiFetch('/api/chat/history?thread_id=' + encodeURIComponent(threadId))
     .then(r => r.json())
     .then(data => {
+      welcome();
       if (data.messages && data.messages.length) {
-        chat.innerHTML = '';
         data.messages.forEach(m => addMsg(m.role === 'human' ? 'user' : 'bot', m.content));
         scrollBottom();
-      } else {
-        welcome();
       }
     })
     .catch(() => welcome());
