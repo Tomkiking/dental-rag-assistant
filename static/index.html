@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>口腔诊疗知识助手</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, "Microsoft YaHei", sans-serif; background: #f4f6f9; color: #1f2933; height: 100vh; display: flex; flex-direction: column; }
+  header { background: #1a6b63; color: #fff; padding: 16px 24px; }
+  header h1 { font-size: 18px; font-weight: 600; }
+  header p { font-size: 12px; opacity: .85; margin-top: 4px; }
+  #chat { flex: 1; overflow-y: auto; padding: 24px; max-width: 860px; width: 100%; margin: 0 auto; }
+  .msg { margin-bottom: 20px; line-height: 1.75; }
+  .msg .who { font-size: 12px; color: #7b8794; margin-bottom: 6px; }
+  .msg.user .bubble { background: #1a6b63; color: #fff; border-radius: 12px 12px 2px 12px; }
+  .msg.bot .bubble { background: #fff; border: 1px solid #e4e7eb; border-radius: 12px 12px 12px 2px; }
+  .bubble { display: inline-block; padding: 12px 16px; max-width: 92%; white-space: pre-wrap; font-size: 14px; }
+  .sources { margin-top: 8px; font-size: 12px; color: #52606d; }
+  .sources div { padding: 3px 0; }
+  .tag { display: inline-block; background: #e6f2f0; color: #1a6b63; padding: 1px 7px; border-radius: 4px; margin-right: 6px; }
+  .inputbar { border-top: 1px solid #e4e7eb; background: #fff; padding: 14px 24px; display: flex; gap: 10px; max-width: 860px; width: 100%; margin: 0 auto; }
+  input { flex: 1; border: 1px solid #cbd2d9; border-radius: 8px; padding: 11px 14px; font-size: 14px; outline: none; }
+  input:focus { border-color: #1a6b63; }
+  button { background: #1a6b63; color: #fff; border: none; border-radius: 8px; padding: 0 22px; font-size: 14px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .hint { font-size: 12px; color: #9aa5b1; text-align: center; padding: 10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>口腔诊疗知识助手</h1>
+  <p>基于 RAG 的问答演示 · 回答仅来源于知识库，如有不适请咨询专业牙医</p>
+</header>
+<div id="chat">
+  <div class="msg bot"><div class="who">助手</div><div class="bubble">你好，我可以回答牙周病、根管治疗、种植牙、儿童口腔、拔牙护理相关的问题。试试问我「牙龈出血要紧吗」？</div></div>
+</div>
+<div class="hint">示例：拔牙后多久能吃饭 · 根管治疗疼不疼 · 智齿一定要拔吗</div>
+<div class="inputbar">
+  <input id="q" placeholder="输入你的问题，回车发送" autofocus>
+  <button id="send">发送</button>
+</div>
+<script>
+const chat = document.getElementById('chat');
+const q = document.getElementById('q');
+const send = document.getElementById('send');
+
+function addMsg(who, text) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + who;
+  div.innerHTML = `<div class="who">${who === 'user' ? '我' : '助手'}</div><div class="bubble"></div>`;
+  div.querySelector('.bubble').textContent = text;
+  chat.appendChild(div);
+  chat.scrollTop = chat.scrollHeight;
+  return div;
+}
+
+async function ask() {
+  const question = q.value.trim();
+  if (!question) return;
+  q.value = '';
+  send.disabled = true;
+  addMsg('user', question);
+  const bot = addMsg('bot', '正在检索知识库…');
+
+  const res = await fetch('/api/ask/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ question })
+  });
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '', answer = '', sources = [];
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    const parts = buf.split('\n\n');
+    buf = parts.pop();
+    for (const part of parts) {
+      const ev = part.match(/event: (.+)/)?.[1];
+      const raw = part.match(/data: (.+)/)?.[1];
+      if (!ev || !raw) continue;
+      const data = JSON.parse(raw);
+      if (ev === 'sources') { sources = data.sources || []; }
+      if (ev === 'delta') { answer += data.content; bot.querySelector('.bubble').textContent = answer; }
+      chat.scrollTop = chat.scrollHeight;
+    }
+  }
+  if (sources.length) {
+    const box = document.createElement('div');
+    box.className = 'sources';
+    box.innerHTML = '<div style="margin-bottom:4px">参考资料：</div>' +
+      sources.map(s => `<div><span class="tag">[${s.index}]</span>${s.source} · ${s.section}（相似度 ${s.score}）</div>`).join('');
+    bot.appendChild(box);
+  }
+  send.disabled = false;
+  q.focus();
+}
+
+send.onclick = ask;
+q.onkeydown = e => { if (e.key === 'Enter') ask(); };
+</script>
+</body>
+</html>

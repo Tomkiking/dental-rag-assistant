@@ -1,0 +1,11 @@
+# 教程版项目依赖 —— 全部来自用户已学的课程组件
+langchain>=1.4
+langchain-community>=0.4
+langchain-openai>=1.7
+langchain-text-splitters>=1.1
+langgraph>=1.2
+fastapi
+uvicorn
+python-dotenv
+numpy
+httpx
