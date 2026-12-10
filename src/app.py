@@ -130,14 +130,16 @@ def chat(req: ChatRequest) -> dict:
 @app.post("/api/chat/stream")
 async def chat_stream(req: ChatRequest) -> StreamingResponse:
     """多轮流式问答：先发改写后的问题，再逐 token 发答案，最后 done。"""
-    from langchain_core.messages import HumanMessage
+    from langchain_core.messages import AIMessageChunk, HumanMessage
 
     async def event_stream() -> AsyncIterator[str]:
         graph = build_chat_graph()
         config = make_config(req.thread_id)
 
-        # 用 messages 流式模式逐 token 输出：generate 和 reject 两个节点都要转发
-        # （之前只转发 generate，导致"你好"这种走拒答的问题前端收到空内容）
+        # messages 流式模式下，generate 节点会发两类消息：
+        #   1) 多个 AIMessageChunk —— 逐 token 的真实流，要转发
+        #   2) 最后一个完整 AIMessage —— 节点把答案写入 messages 历史时重复发的一次，
+        #      如果也转发，前端就会看到答案出现两遍。所以只认 AIMessageChunk。
         emitted = False
         async for msg, meta in graph.astream(
             {"messages": [HumanMessage(content=req.message)]},
@@ -145,15 +147,15 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
             stream_mode="messages",
         ):
             node = meta.get("langgraph_node")
-            if node in ("generate", "reject") and msg.content:
+            if node == "generate" and isinstance(msg, AIMessageChunk) and msg.content:
                 emitted = True
                 yield f"event: delta\ndata: {json.dumps({'content': msg.content}, ensure_ascii=False)}\n\n"
 
         # 流结束后取完整状态，把改写后的问题和引用来源一起发回前端
         final = graph.get_state(config).values
 
-        # 兜底：某些分支（如拒答）可能没有产生 token，
-        # 直接把最终答案发出去，保证前端永远不会出现"（本轮未生成内容）"
+        # 兜底：拒答节点不产生 token（它直接返回完整 AIMessage），
+        # 所以没有收到任何 chunk 时，把最终答案一次性发出去。
         if not emitted:
             fallback = final.get("answer", "")
             if fallback:
