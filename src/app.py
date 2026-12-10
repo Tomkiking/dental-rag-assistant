@@ -1,4 +1,4 @@
-"""FastAPI 服务：健康检查、同步问答、SSE 流式问答、检索调试。"""
+"""FastAPI 服务：健康检查、同步问答、SSE 流式问答、检索调试、多轮对话。"""
 from __future__ import annotations
 
 import json
@@ -13,6 +13,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
 from .agent import SYSTEM_PROMPT, build_graph
+from .chat import build_chat_graph, clear_session, get_history, make_config
 from .config import LLM_MODEL, ROOT, require_keys
 from .retrieval import format_context, retrieve
 
@@ -27,6 +28,11 @@ app.add_middleware(
 
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=500)
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=500)
+    thread_id: str = Field(default="default")  # 会话 ID：同一 ID 共享对话记忆
 
 
 @app.on_event("startup")
@@ -100,6 +106,65 @@ def retrieve_only(req: AskRequest) -> dict:
             for doc, score in results
         ],
     }
+
+
+# ===== 多轮对话接口（教程 09 课：MessagesState + thread_id 会话记忆）=====
+@app.post("/api/chat")
+def chat(req: ChatRequest) -> dict:
+    """多轮同步问答：同一 thread_id 记住之前的对话。"""
+    from langchain_core.messages import HumanMessage
+
+    result = build_chat_graph().invoke(
+        {"messages": [HumanMessage(content=req.message)]},
+        config=make_config(req.thread_id),
+    )
+    return {
+        "answer": result["answer"],
+        "sources": result["sources"],
+        "standalone_question": result["standalone"],  # 改写后的问题，展示用
+        "stage": result["stage"],
+        "history_len": len(result["messages"]),
+    }
+
+
+@app.post("/api/chat/stream")
+async def chat_stream(req: ChatRequest) -> StreamingResponse:
+    """多轮流式问答：先发改写后的问题，再逐 token 发答案，最后 done。"""
+    from langchain_core.messages import HumanMessage
+
+    async def event_stream() -> AsyncIterator[str]:
+        graph = build_chat_graph()
+        config = make_config(req.thread_id)
+
+        # 用 messages 流式模式逐 token 输出，只转发 generate 节点的 token
+        async for msg, meta in graph.astream(
+            {"messages": [HumanMessage(content=req.message)]},
+            config=config,
+            stream_mode="messages",
+        ):
+            node = meta.get("langgraph_node")
+            if node == "generate" and msg.content:
+                yield f"event: delta\ndata: {json.dumps({'content': msg.content}, ensure_ascii=False)}\n\n"
+
+        # 流结束后取完整状态，把改写后的问题和引用来源一起发回前端
+        final = graph.get_state(config).values
+        yield f"event: meta\ndata: {json.dumps({'standalone': final.get('standalone', ''), 'sources': final.get('sources', []), 'stage': final.get('stage', '')}, ensure_ascii=False)}\n\n"
+        yield "event: done\ndata: {}\n\n"
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+@app.get("/api/chat/history")
+def chat_history(thread_id: str = "default") -> dict:
+    """查看某个会话的记忆内容——面试演示"AI 记住了上一轮"的证据。"""
+    return {"thread_id": thread_id, "messages": get_history(thread_id)}
+
+
+@app.delete("/api/chat/history")
+def chat_clear(thread_id: str = "default") -> dict:
+    """清空某个会话的记忆（换话题时用）。"""
+    clear_session(thread_id)
+    return {"thread_id": thread_id, "cleared": True}
 
 
 static_dir = ROOT / "static"
