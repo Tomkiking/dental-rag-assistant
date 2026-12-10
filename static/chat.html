@@ -36,13 +36,13 @@
 <header>
   <div><h1>口腔诊疗知识助手 · 多轮对话</h1><p>带会话记忆的 RAG · 试试先问「种植牙疼不疼」，再追问「那大概要花多少钱呢」</p></div>
   <div class="header-actions">
-    <span class="thread-tag" id="threadTag">会话: default</span>
+    <span class="thread-tag" id="threadTag">会话 · 默认会话</span>
     <button class="hbtn" id="newChat">新会话</button>
-    <button class="hbtn" id="viewHistory">查看记忆</button>
+    <button class="hbtn" id="viewHistory">历史会话</button>
   </div>
 </header>
 <div id="chat"></div>
-<div class="hint">每轮追问会先结合历史改写问题，绿色标签显示改写结果 · 点「查看记忆」看 AI 记住了什么</div>
+<div class="hint">每轮追问会先结合历史改写问题，绿色标签显示改写结果 · 点「历史会话」看 AI 记住了什么</div>
 <div class="inputbar">
   <input id="q" placeholder="输入你的问题，回车发送" autofocus>
   <button id="send">发送</button>
@@ -53,6 +53,23 @@ const q = document.getElementById('q');
 const send = document.getElementById('send');
 const threadTag = document.getElementById('threadTag');
 let threadId = 'default';
+let labelSet = false;  // 本会话是否已根据首问命名
+
+// 把第一轮问题凝练成几个字的会话名：去掉常见疑问说法，取核心主题
+function condenseLabel(text) {
+  let s = text.replace(/[，。？！、,.?!\s]/g, '');
+  s = s.replace(/^(请问|我想问|咨询一下|问一下)/, '');
+  // 反复剥离句尾的疑问说法，直到没有可去掉的（处理"要花多少钱呢"这种叠加）
+  let prev;
+  do {
+    prev = s;
+    s = s.replace(/(大概|大约|一下)?(要花|要|花)?(多少钱|多少钱|几个|疼不疼|痛不痛|怎么样|好不好|要多久|多久|注意事项|需要注意什么|注意什么|可不可以|可以吗|是不是|是吗|吗|呢|吧|啊)$/g, '');
+    s = s.trim();
+  } while (s !== prev);
+  s = s.replace(/^(那|这个|那个)/, '');
+  if (!s) return '新会话';
+  return s.length > 8 ? s.slice(0, 8) + '…' : s;
+}
 
 function scrollBottom() { chat.scrollTop = chat.scrollHeight; }
 function addMsg(who, text) {
@@ -73,6 +90,11 @@ async function ask() {
   const question = q.value.trim();
   if (!question) return;
   q.value = '';
+  // 第一轮提问时，用问题内容给会话起个凝练的名字
+  if (!labelSet) {
+    threadTag.textContent = '会话 · ' + condenseLabel(question);
+    labelSet = true;
+  }
   send.disabled = true;
   addMsg('user', question);
   const bot = addMsg('bot', '正在检索并思考…');
@@ -129,7 +151,8 @@ async function ask() {
 document.getElementById('newChat').onclick = async () => {
   await fetch('/api/chat/history?thread_id=' + encodeURIComponent(threadId), { method: 'DELETE' });
   threadId = 'chat-' + Date.now();
-  threadTag.textContent = '会话: ' + threadId.slice(-6);
+  threadTag.textContent = '会话 · 新会话';
+  labelSet = false;
   welcome();
   q.focus();
 };
@@ -140,7 +163,7 @@ document.getElementById('viewHistory').onclick = async () => {
   const lines = data.messages.length
     ? data.messages.map((m, i) => `${i + 1}. [${m.role === 'human' ? '用户' : '助手'}] ${m.content}`).join('\n\n')
     : '（当前会话还没有记忆）';
-  alert('AI 记住的对话历史（共 ' + data.messages.length + ' 条）\n\n' + lines.slice(0, 1500));
+  alert('历史会话（共 ' + data.messages.length + ' 条）\n\n' + lines.slice(0, 1500));
 };
 
 send.onclick = ask;
