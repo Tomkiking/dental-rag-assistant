@@ -70,10 +70,15 @@ def rewrite_node(state: ChatState) -> dict:
         return {"standalone": question, "stage": "rewrite"}
 
     require_keys()
-    history_lines = []
-    for m in msgs[:-1]:
-        role = "用户" if isinstance(m, HumanMessage) else "助手"
-        history_lines.append(f"{role}：{m.content}")
+    # 只取用户历史提问，不取助手回答。
+    # 原因：助手回答里会提到别的主题（比如答"种植牙"时顺带讲了"根管治疗"），
+    # 这些词会把改写模型带偏——实测曾把"种植牙多少钱"改写成"根管治疗多少钱"。
+    # 指代（"那""它"）指向的是用户问过的主体，所以用户历史就够用了。
+    history_lines = [
+        f"用户：{m.content}"
+        for m in msgs[:-1]
+        if isinstance(m, HumanMessage)
+    ]
     prompt = REWRITE_PROMPT.format(history="\n".join(history_lines), question=question)
     response = init_chat_model(LLM_MODEL).invoke([HumanMessage(content=prompt)])
     standalone = str(response.content).strip() or question
