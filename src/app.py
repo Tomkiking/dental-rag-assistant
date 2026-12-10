@@ -136,18 +136,29 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
         graph = build_chat_graph()
         config = make_config(req.thread_id)
 
-        # 用 messages 流式模式逐 token 输出，只转发 generate 节点的 token
+        # 用 messages 流式模式逐 token 输出：generate 和 reject 两个节点都要转发
+        # （之前只转发 generate，导致"你好"这种走拒答的问题前端收到空内容）
+        emitted = False
         async for msg, meta in graph.astream(
             {"messages": [HumanMessage(content=req.message)]},
             config=config,
             stream_mode="messages",
         ):
             node = meta.get("langgraph_node")
-            if node == "generate" and msg.content:
+            if node in ("generate", "reject") and msg.content:
+                emitted = True
                 yield f"event: delta\ndata: {json.dumps({'content': msg.content}, ensure_ascii=False)}\n\n"
 
         # 流结束后取完整状态，把改写后的问题和引用来源一起发回前端
         final = graph.get_state(config).values
+
+        # 兜底：某些分支（如拒答）可能没有产生 token，
+        # 直接把最终答案发出去，保证前端永远不会出现"（本轮未生成内容）"
+        if not emitted:
+            fallback = final.get("answer", "")
+            if fallback:
+                yield f"event: delta\ndata: {json.dumps({'content': fallback}, ensure_ascii=False)}\n\n"
+
         yield f"event: meta\ndata: {json.dumps({'standalone': final.get('standalone', ''), 'sources': final.get('sources', []), 'stage': final.get('stage', '')}, ensure_ascii=False)}\n\n"
         yield "event: done\ndata: {}\n\n"
 

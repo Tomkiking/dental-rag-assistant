@@ -114,7 +114,11 @@ def generate_node(state: ChatState) -> dict:
 
 def reject_node(state: ChatState) -> dict:
     """拒答节点：知识库没有相关内容时不编造。"""
-    answer = "抱歉，知识库中暂未收录这个问题的相关内容。建议咨询专业牙医，或换个问法试试（例如「牙周病」「根管治疗」）。"
+    answer = (
+        "您好！我是口腔诊疗知识助手，目前只收录了口腔相关的内容，"
+        "比如牙周病、根管治疗、种植牙、儿童口腔和拔牙护理。"
+        "您问的这个问题我暂时帮不上忙，换个口腔相关的问题试试吧～"
+    )
     return {
         "messages": [AIMessage(content=answer)],
         "answer": answer,
