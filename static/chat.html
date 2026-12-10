@@ -46,6 +46,12 @@
   .hist-item.bot .hist-role { color: #52606d; }
   .hist-text { white-space: pre-wrap; color: #334155; }
   .hist-empty { color: #9aa5b1; text-align: center; padding: 30px 0; }
+  /* 会话列表条目：可点击切换 */
+  .session-item { padding: 12px 14px; border: 1px solid #e4e7eb; border-radius: 8px; margin-bottom: 10px; cursor: pointer; display: flex; align-items: center; justify-content: space-between; transition: background .15s, border-color .15s; }
+  .session-item:hover { background: #f0f7f6; border-color: #1a6b63; }
+  .session-item.active { background: #e6f2f0; border-color: #1a6b63; }
+  .session-name { font-size: 14px; color: #1f2933; }
+  .session-cur { font-size: 11px; color: #1a6b63; background: #fff; padding: 2px 9px; border-radius: 10px; }
 </style>
 </head>
 <body>
@@ -74,8 +80,17 @@ const chat = document.getElementById('chat');
 const q = document.getElementById('q');
 const send = document.getElementById('send');
 const threadTag = document.getElementById('threadTag');
-let threadId = 'default';
-let labelSet = false;  // 本会话是否已根据首问命名
+
+// ===== 会话列表：存在浏览器 localStorage，刷新页面也不丢 =====
+const SESSIONS_KEY = 'dental_sessions';
+let sessions = [];
+try { sessions = JSON.parse(localStorage.getItem(SESSIONS_KEY)) || []; } catch (e) { sessions = []; }
+if (!sessions.length) sessions = [{ id: 'default', name: '默认会话' }];
+function saveSessions() { localStorage.setItem(SESSIONS_KEY, JSON.stringify(sessions)); }
+function currentSession() { return sessions.find(s => s.id === threadId); }
+
+let threadId = sessions[0].id;
+let labelSet = !!(currentSession() && currentSession().name !== '默认会话');
 
 // 把第一轮问题凝练成几个字的会话名：去掉常见疑问说法，取核心主题
 function condenseLabel(text) {
@@ -112,9 +127,13 @@ async function ask() {
   const question = q.value.trim();
   if (!question) return;
   q.value = '';
-  // 第一轮提问时，用问题内容给会话起个凝练的名字
+  // 第一轮提问时，用问题内容给会话起个凝练的名字，并写回会话列表
   if (!labelSet) {
-    threadTag.textContent = '会话 · ' + condenseLabel(question);
+    const name = condenseLabel(question);
+    threadTag.textContent = '会话 · ' + name;
+    const cur = currentSession();
+    if (cur) cur.name = name;
+    saveSessions();
     labelSet = true;
   }
   send.disabled = true;
@@ -165,8 +184,10 @@ async function ask() {
 }
 
 document.getElementById('newChat').onclick = async () => {
-  await fetch('/api/chat/history?thread_id=' + encodeURIComponent(threadId), { method: 'DELETE' });
+  // 不清空旧会话——它留在会话列表里，之后可从「历史会话」切回来
   threadId = 'chat-' + Date.now();
+  sessions.unshift({ id: threadId, name: '新会话' });
+  saveSessions();
   threadTag.textContent = '会话 · 新会话';
   labelSet = false;
   welcome();
@@ -177,25 +198,43 @@ const historyModal = document.getElementById('historyModal');
 const historyBody = document.getElementById('historyBody');
 const historyTitle = document.getElementById('historyTitle');
 
-document.getElementById('viewHistory').onclick = async () => {
-  const res = await fetch('/api/chat/history?thread_id=' + encodeURIComponent(threadId));
+// 切换到一个历史会话：改 threadId、加载它的记忆到聊天区、继续聊
+async function switchSession(id) {
+  threadId = id;
+  const cur = currentSession();
+  threadTag.textContent = '会话 · ' + (cur ? cur.name : '新会话');
+  labelSet = !!(cur && cur.name !== '默认会话' && cur.name !== '新会话');
+  historyModal.classList.remove('show');
+
+  // 从后端拉取这段会话的历史消息，渲染到聊天区
+  const res = await fetch('/api/chat/history?thread_id=' + encodeURIComponent(id));
   const data = await res.json();
-  historyTitle.textContent = '历史会话（共 ' + data.messages.length + ' 条）';
+  chat.innerHTML = '';
   if (!data.messages.length) {
-    historyBody.innerHTML = '<div class="hist-empty">当前会话还没有记忆，先聊几句吧</div>';
+    welcome();
   } else {
-    historyBody.innerHTML = data.messages.map(m => {
-      const bot = m.role !== 'human';
-      return `<div class="hist-item ${bot ? 'bot' : ''}">
-        <div class="hist-role">${bot ? '助手' : '用户'}</div>
-        <div class="hist-text"></div>
-      </div>`;
-    }).join('');
-    // 用 textContent 填内容，避免消息里的 HTML 被当成标签渲染
-    historyBody.querySelectorAll('.hist-item').forEach((el, i) => {
-      el.querySelector('.hist-text').textContent = data.messages[i].content;
-    });
+    data.messages.forEach(m => addMsg(m.role === 'human' ? 'user' : 'bot', m.content));
   }
+  scrollBottom();
+  q.focus();
+}
+
+// 「历史会话」弹窗：列出所有会话，点一条切进去
+document.getElementById('viewHistory').onclick = () => {
+  historyTitle.textContent = '历史会话（' + sessions.length + ' 个）';
+  historyBody.innerHTML = sessions.map(s => {
+    const active = s.id === threadId;
+    return `<div class="session-item ${active ? 'active' : ''}" data-id="${s.id}">
+      <span class="session-name"></span>
+      ${active ? '<span class="session-cur">当前</span>' : ''}
+    </div>`;
+  }).join('');
+  // 用 textContent 填名字，避免会话名里的 HTML 被当标签渲染
+  historyBody.querySelectorAll('.session-item').forEach(el => {
+    const s = sessions.find(x => x.id === el.dataset.id);
+    el.querySelector('.session-name').textContent = '💬  ' + (s ? s.name : '会话');
+    el.onclick = () => switchSession(s.id);
+  });
   historyModal.classList.add('show');
 };
 document.getElementById('historyClose').onclick = () => historyModal.classList.remove('show');
@@ -203,7 +242,24 @@ historyModal.onclick = e => { if (e.target === historyModal) historyModal.classL
 
 send.onclick = ask;
 q.onkeydown = e => { if (e.key === 'Enter') ask(); };
-welcome();
+
+// 初始化：显示当前会话名；若后端还留着它的记忆就恢复，否则显示欢迎语
+(function init() {
+  const cur = currentSession();
+  threadTag.textContent = '会话 · ' + (cur ? cur.name : '默认会话');
+  fetch('/api/chat/history?thread_id=' + encodeURIComponent(threadId))
+    .then(r => r.json())
+    .then(data => {
+      if (data.messages && data.messages.length) {
+        chat.innerHTML = '';
+        data.messages.forEach(m => addMsg(m.role === 'human' ? 'user' : 'bot', m.content));
+        scrollBottom();
+      } else {
+        welcome();
+      }
+    })
+    .catch(() => welcome());
+})();
 </script>
 </body>
 </html>
