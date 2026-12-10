@@ -29,6 +29,20 @@
   button { background: #1a6b63; color: #fff; border: none; border-radius: 8px; padding: 0 22px; font-size: 14px; cursor: pointer; }
   button:disabled { opacity: .5; cursor: not-allowed; }
   .hint { font-size: 12px; color: #9aa5b1; text-align: center; padding: 8px; }
+  /* 历史会话弹窗（不用 alert，预览面板里弹窗会被拦截） */
+  .modal-mask { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 50; align-items: center; justify-content: center; }
+  .modal-mask.show { display: flex; }
+  .modal { background: #fff; border-radius: 12px; width: min(680px, 90vw); max-height: 80vh; display: flex; flex-direction: column; box-shadow: 0 12px 40px rgba(0,0,0,.2); }
+  .modal-head { padding: 16px 20px; border-bottom: 1px solid #e4e7eb; display: flex; align-items: center; justify-content: space-between; }
+  .modal-head h2 { font-size: 15px; color: #1a6b63; }
+  .modal-close { background: none; color: #7b8794; font-size: 22px; padding: 0 6px; cursor: pointer; }
+  .modal-body { padding: 18px 20px; overflow-y: auto; font-size: 13px; line-height: 1.7; }
+  .hist-item { margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px dashed #e4e7eb; }
+  .hist-item:last-child { border-bottom: none; }
+  .hist-role { font-size: 12px; color: #1a6b63; font-weight: 600; margin-bottom: 4px; }
+  .hist-item.bot .hist-role { color: #52606d; }
+  .hist-text { white-space: pre-wrap; color: #334155; }
+  .hist-empty { color: #9aa5b1; text-align: center; padding: 30px 0; }
 </style>
 </head>
 <body>
@@ -45,6 +59,12 @@
 <div class="inputbar">
   <input id="q" placeholder="输入你的问题，回车发送" autofocus>
   <button id="send">发送</button>
+</div>
+<div class="modal-mask" id="historyModal">
+  <div class="modal">
+    <div class="modal-head"><h2 id="historyTitle">历史会话</h2><button class="modal-close" id="historyClose">×</button></div>
+    <div class="modal-body" id="historyBody"></div>
+  </div>
 </div>
 <script>
 const chat = document.getElementById('chat');
@@ -150,14 +170,33 @@ document.getElementById('newChat').onclick = async () => {
   q.focus();
 };
 
+const historyModal = document.getElementById('historyModal');
+const historyBody = document.getElementById('historyBody');
+const historyTitle = document.getElementById('historyTitle');
+
 document.getElementById('viewHistory').onclick = async () => {
   const res = await fetch('/api/chat/history?thread_id=' + encodeURIComponent(threadId));
   const data = await res.json();
-  const lines = data.messages.length
-    ? data.messages.map((m, i) => `${i + 1}. [${m.role === 'human' ? '用户' : '助手'}] ${m.content}`).join('\n\n')
-    : '（当前会话还没有记忆）';
-  alert('历史会话（共 ' + data.messages.length + ' 条）\n\n' + lines.slice(0, 1500));
+  historyTitle.textContent = '历史会话（共 ' + data.messages.length + ' 条）';
+  if (!data.messages.length) {
+    historyBody.innerHTML = '<div class="hist-empty">当前会话还没有记忆，先聊几句吧</div>';
+  } else {
+    historyBody.innerHTML = data.messages.map(m => {
+      const bot = m.role !== 'human';
+      return `<div class="hist-item ${bot ? 'bot' : ''}">
+        <div class="hist-role">${bot ? '助手' : '用户'}</div>
+        <div class="hist-text"></div>
+      </div>`;
+    }).join('');
+    // 用 textContent 填内容，避免消息里的 HTML 被当成标签渲染
+    historyBody.querySelectorAll('.hist-item').forEach((el, i) => {
+      el.querySelector('.hist-text').textContent = data.messages[i].content;
+    });
+  }
+  historyModal.classList.add('show');
 };
+document.getElementById('historyClose').onclick = () => historyModal.classList.remove('show');
+historyModal.onclick = e => { if (e.target === historyModal) historyModal.classList.remove('show'); };
 
 send.onclick = ask;
 q.onkeydown = e => { if (e.key === 'Enter') ask(); };
