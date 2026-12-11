@@ -2,7 +2,34 @@
 import unittest
 
 from src.agent import build_graph
-from src.retrieval import format_context, is_relevant, retrieve
+from src.bm25 import BM25Index, tokenize
+from src.retrieval import format_context, hybrid_search, is_relevant, retrieve
+
+
+class TestHybridRetrieval(unittest.TestCase):
+    """教程 08/09 课：稠密 + BM25 稀疏两路召回 + 融合。"""
+
+    def test_tokenize_chinese_bigram(self):
+        tokens = tokenize("牙龈出血")
+        self.assertIn("牙龈", tokens)
+        self.assertIn("龈出", tokens)
+        self.assertIn("出血", tokens)
+
+    def test_bm25_hits_exact_keyword(self):
+        index = BM25Index(["牙龈炎是牙龈的炎症", "智齿需要拔除", "根管治疗步骤"])
+        scores = index.scores("牙龈炎")
+        self.assertEqual(len(scores), 3)
+        self.assertGreater(scores[0], scores[1], "含关键词的文档应排在前面")
+
+    def test_hybrid_rrf_and_weighted_both_work(self):
+        for mode in ("rrf", "weighted"):
+            with self.subTest(mode=mode):
+                results = hybrid_search("牙龈出血要紧吗", k=3, ranker_type=mode)
+                self.assertTrue(results)
+                self.assertTrue(any("牙周病" in d.metadata.get("source", "") for d, _ in results))
+
+    def test_hybrid_rejects_irrelevant(self):
+        self.assertFalse(is_relevant(hybrid_search("今天天气怎么样")))
 
 
 class TestRetrieval(unittest.TestCase):

@@ -19,8 +19,14 @@ DASHSCOPE_API_KEY = os.getenv("DASHSCOPE_API_KEY", "")
 EMBED_MODEL = "text-embedding-v4"   # 教程 05 课用的模型
 LLM_MODEL = "deepseek-chat"          # 对话模型
 
-SCORE_THRESHOLD = 0.45   # 判定"知识库有没有相关内容"的阈值
+SCORE_THRESHOLD = 0.45   # 判定"知识库有没有相关内容"的阈值（看稠密相似度）
 TOP_K = 4                # 检索返回几条
+
+# 混合检索参数（教程 08/09 课）
+RANKER_TYPE = "rrf"      # 融合策略："rrf" 或 "weighted"，对应教程的 ranker_type
+RRF_K = 60               # RRF 常数，教程 09 课 ranker_params={"k": 60} 的默认值
+DENSE_WEIGHT = 0.6       # 加权融合时稠密那一路的权重
+SPARSE_WEIGHT = 0.4      # 加权融合时 BM25 那一路的权重
 
 
 def require_keys() -> None:
