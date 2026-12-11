@@ -11,7 +11,7 @@
     rewrite 节点结合对话历史，把追问还原成「种植牙要花多少钱」再检索。
     第一轮没有历史时直接跳过改写，不浪费一次 LLM 调用。
 
-图结构（面试画这张图）：
+图结构：
     START → rewrite → retrieve → grade →(条件边)→ generate → END
                                             ↘ reject → END
 """
