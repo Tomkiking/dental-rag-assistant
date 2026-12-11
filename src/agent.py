@@ -5,7 +5,7 @@
     05 课  add_conditional_edges 条件边（路由）
     07 课  init_chat_model 调用大模型
 
-图结构（面试画这张图）：
+图结构：
     START → retrieve → grade →(条件边)→ generate → cite → END
                                      ↘ reject → END
 """
